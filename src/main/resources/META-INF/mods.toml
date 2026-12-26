@@ -1,0 +1,14 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="AGPL-3.0-or-later"
+[[mods]]
+modId="automated_excavation_fuel"
+version="0.1.0"
+displayName="Automated Excavation Fuel"
+description='''Meter automatic excavation against physical supplies of refined fuel.'''
+[[dependencies.automated_excavation_fuel]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1,1.20.2)"
+ordering="NONE"
+side="BOTH"

@@ -1,0 +1,5 @@
+{
+  "block.automated_excavation_fuel.excavation_feed": "Excavation Feed",
+  "item.automated_excavation_fuel.excavation_charge": "Excavation Charge",
+  "message.automated_excavation_fuel.balance": "%s breaks remaining \u2022 64-block radius"
+}

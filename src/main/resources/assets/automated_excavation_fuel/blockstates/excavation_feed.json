@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "automated_excavation_fuel:block/excavation_feed"
+    }
+  }
+}
