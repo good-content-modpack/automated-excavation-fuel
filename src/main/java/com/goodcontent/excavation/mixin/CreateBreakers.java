@@ -8,8 +8,10 @@ import com.simibubi.create.content.kinetics.base.BlockBreakingKineticBlockEntity
 import com.simibubi.create.content.contraptions.behaviour.MovementContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.NbtUtils;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.ServerPlayerGameMode;
+import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.*;
@@ -45,14 +47,35 @@ abstract class PhysicalCobble {
 
 @Pseudo @Mixin(targets="com.simibubi.create.content.kinetics.base.BlockBreakingMovementBehaviour",remap=false)
 abstract class MovingDrill {
+    @Unique private static final String FUEL_RETRY = "automated_excavation_fuel:retry";
     @Inject(method="tickBreaker",at=@At("HEAD"),cancellable=true)
     private void excavation$pause(MovementContext context, CallbackInfo ci) {
-        if (context.world.isClientSide || !context.data.contains("BreakingPos")) return;
+        if (!(context.world instanceof ServerLevel server) || !context.data.contains("BreakingPos")) return;
         BlockPos target = NbtUtils.readBlockPos(context.data.getCompound("BreakingPos"));
-        if (!context.world.isEmptyBlock(target) && !Excavation.ready(context.world,target)) {
+        if (!server.hasChunkAt(target)) {
             context.stall = true;
             ci.cancel();
+            return;
         }
+        var state = server.getBlockState(target);
+        if (state.isAir() || state.getBlock() instanceof LiquidBlock) {
+            context.data.remove(FUEL_RETRY);
+            return; // Let Create retire a disappeared or no-longer-breakable target immediately.
+        }
+        long now = server.getGameTime();
+        var retry = context.data.getCompound(FUEL_RETRY);
+        long previous = retry.getLong("tick");
+        boolean delayed = !retry.isEmpty() && retry.getLong("target") == target.asLong() && now >= previous && now-previous < 4;
+        if (!delayed && Excavation.ready(server,target)) {
+            context.data.remove(FUEL_RETRY);
+            return;
+        }
+        if (!delayed) {
+            retry.putLong("target",target.asLong());retry.putLong("tick",now);
+            context.data.put(FUEL_RETRY,retry);
+        }
+        context.stall = true;
+        ci.cancel();
     }
 }
 

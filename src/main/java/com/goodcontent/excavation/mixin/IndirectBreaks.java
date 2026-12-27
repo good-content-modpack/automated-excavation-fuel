@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.*;
 import com.simibubi.create.content.schematics.cannon.LaunchedItem;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.fluids.FluidStack;
@@ -18,8 +19,11 @@ import slimeknights.tconstruct.library.modifiers.fluid.FluidEffectContext;
 abstract class SchematicShot {
     @WrapMethod(method="update")
     private boolean excavation$land(Level world, Operation<Boolean> original) {
-        if (!((Object)this instanceof LaunchedItem.ForBlockState shot) || shot.ticksRemaining > 0 || world.isClientSide
-                || world.getBlockState(shot.target).is(shot.state.getBlock())) return original.call(world);
+        if (!((Object)this instanceof LaunchedItem.ForBlockState shot) || shot.ticksRemaining > 0
+                || !(world instanceof ServerLevel server)) return original.call(world);
+        // Even the unchanged-block/native path may load the target if queried before this check.
+        if (!server.hasChunkAt(shot.target)) return false;
+        if (server.getBlockState(shot.target).is(shot.state.getBlock())) return original.call(world);
         // false keeps the launched payload in the cannon's saved flight list.
         return Excavation.attempt(world,shot.target,() -> original.call(world),false);
     }
@@ -31,6 +35,8 @@ abstract class FluidCannon {
     private float excavation$impact(FluidStack stack, EffectLevel strength, FluidEffectContext.Block context,
                                      IFluidHandler.FluidAction mode, Operation<Float> original) {
         if (context.getPlayer() != null && !(context.getPlayer() instanceof FakePlayer)) return original.call(stack,strength,context,mode);
+        if (mode.simulate()) return Excavation.ready(context.getLevel(),context.getBlockPos())
+            ? original.call(stack,strength,context,mode) : 0f;
         return Excavation.attempt(context.getLevel(),context.getBlockPos(),() -> original.call(stack,strength,context,mode),0f);
     }
 }

@@ -48,11 +48,13 @@ abstract class IronRod {
             if (rod != null && rod != net.minecraft.world.level.block.Blocks.AIR) {
                 for (int i=1;i<=12;i++) {
                     var pos = base.relative(facing,i);
+                    if (!server.hasChunkAt(pos)) break;
                     var state = world.getBlockState(pos);
                     if (state.isAir()) break;
                     if (!state.is(rod)) continue;
                     var stroke = new PistonStructureResolver(world,base,facing,true);
                     if (!stroke.resolve()) return false;
+                    if (!stroke.getToPush().contains(pos)) break;
                     return Excavation.batch(server,stroke.getToDestroy(),true,() -> original.call(world,base,facing,true));
                 }
             }

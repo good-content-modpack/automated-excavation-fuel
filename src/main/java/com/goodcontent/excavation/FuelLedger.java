@@ -28,10 +28,37 @@ public final class FuelLedger {
         reserved--;
         if (changed) stored--;
     }
+    boolean settleObserved(long target, BooleanSupplier changed) {
+        boolean removed = false;
+        try {
+            removed = changed.getAsBoolean();
+        } finally {
+            // A failed observation is not proof of a break. Release the claim even then.
+            settle(target, removed);
+        }
+        return removed;
+    }
     public <T> T work(long target, Supplier<T> operation, BooleanSupplier changed, T denied) {
+        return work(target, operation, changed, denied, () -> {});
+    }
+    <T> T work(long target, Supplier<T> operation, BooleanSupplier changed, T denied, Runnable debited) {
         if (active.contains(target)) return operation.get();
         if (!reserve(target)) return denied;
-        try { return operation.get(); }
-        finally { settle(target,changed.getAsBoolean()); }
+        return withCleanup(operation, () -> { if (settleObserved(target, changed)) debited.run(); });
+    }
+    static <T> T withCleanup(Supplier<T> operation, Runnable cleanup) {
+        Throwable failure = null;
+        try {
+            return operation.get();
+        } catch (RuntimeException | Error caught) {
+            failure = caught;
+            throw caught;
+        } finally {
+            try { cleanup.run(); }
+            catch (RuntimeException | Error caught) {
+                if (failure == null) throw caught;
+                if (failure != caught) failure.addSuppressed(caught);
+            }
+        }
     }
 }
