@@ -1,16 +1,21 @@
 package com.goodcontent.excavation.mixin;
 
+import com.goodcontent.excavation.DeferredBreakPayout;
 import com.goodcontent.excavation.Excavation;
 import com.hollingsworth.arsnouveau.api.ritual.AbstractRitual;
 import com.hollingsworth.arsnouveau.api.spell.SpellContext;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.*;
 import com.llamalad7.mixinextras.sugar.Local;
+import com.llamalad7.mixinextras.sugar.Share;
+import com.llamalad7.mixinextras.sugar.ref.LocalRef;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.*;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.common.util.FakePlayer;
 import org.spongepowered.asm.mixin.*;
 import org.spongepowered.asm.mixin.injection.At;
@@ -44,15 +49,54 @@ abstract class DestructionRite {
 
 @Pseudo @Mixin(targets="wayoftime.bloodmagic.ritual.types.RitualCrushing",remap=false)
 abstract class Crusher {
-    // Blood Magic awards drops before it attempts the removal. Skip unfunded
-    // positions in the original selection loop, not after inserting the loot.
-    @WrapOperation(method="performRitual",at=@At(value="INVOKE",target="Lnet/minecraft/world/level/Level;m_46859_(Lnet/minecraft/core/BlockPos;)Z"))
-    private boolean excavation$eligible(Level level, BlockPos pos, Operation<Boolean> original) {
-        return original.call(level,pos) || !Excavation.ready(level,pos);
+    @WrapOperation(method="performRitual",require=1,allow=1,at={
+        @At(value="INVOKE",target="Lnet/minecraft/world/level/Level;m_46859_(Lnet/minecraft/core/BlockPos;)Z"),
+        @At(value="INVOKE",target="Lnet/minecraft/world/level/Level;isEmptyBlock(Lnet/minecraft/core/BlockPos;)Z")})
+    private boolean excavation$eligible(Level level, BlockPos pos, Operation<Boolean> original,
+                                         @Share("excavation$payout") LocalRef<DeferredBreakPayout<ItemStack>> pending) {
+        // Native will/recipe branches can advance the loop without reaching removal.
+        pending.set(null);
+        return !Excavation.ready(level,pos) || original.call(level,pos);
     }
-    @WrapOperation(method="performRitual",at=@At(value="INVOKE",target="Lwayoftime/bloodmagic/util/helper/BlockProtectionHelper;tryBreakBlockNoDrops(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Ljava/util/UUID;)Z"))
-    private boolean excavation$crush(Level level, BlockPos pos, UUID owner, Operation<Boolean> original) {
-        return Excavation.attempt(level,pos,() -> original.call(level,pos,owner),false);
+
+    // Keep native loot computation before the break, but defer both output branches to the
+    // matching removal. Returning the unchanged nonempty stack follows the native spawn fallback,
+    // where we can capture the actual target and publish only the remainder after insertion.
+    @WrapOperation(method="performRitual",require=2,allow=2,at=@At(value="INVOKE",
+        target="Lwayoftime/bloodmagic/util/Utils;insertStackIntoTile(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/block/entity/BlockEntity;Lnet/minecraft/core/Direction;)Lnet/minecraft/world/item/ItemStack;"))
+    private ItemStack excavation$deferInsert(ItemStack stack, BlockEntity tile, Direction face, Operation<ItemStack> original,
+                                             @Share("excavation$payout") LocalRef<DeferredBreakPayout<ItemStack>> pending) {
+        if (!stack.isEmpty()) excavation$payout(pending).insert(() -> original.call(stack,tile,face));
+        return stack;
+    }
+
+    @WrapOperation(method="performRitual",require=4,allow=4,at=@At(value="INVOKE",
+        target="Lwayoftime/bloodmagic/util/Utils;spawnStackAtBlock(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;Lnet/minecraft/world/item/ItemStack;)Z"))
+    private boolean excavation$deferSpawn(Level level, BlockPos pos, Direction face, ItemStack stack, Operation<Boolean> original,
+                                          @Share("excavation$payout") LocalRef<DeferredBreakPayout<ItemStack>> pending) {
+        excavation$payout(pending).spawn(stack, remainder -> {
+            if (!remainder.isEmpty()) original.call(level,pos,face,remainder);
+        });
+        return true; // The native caller ignores this helper's result at its four payout sites.
+    }
+
+    @Unique private static DeferredBreakPayout<ItemStack> excavation$payout(LocalRef<DeferredBreakPayout<ItemStack>> pending) {
+        var value = pending.get();
+        if (value == null) pending.set(value = new DeferredBreakPayout<>());
+        return value;
+    }
+
+    @WrapOperation(method="performRitual",require=1,allow=1,at=@At(value="INVOKE",target="Lwayoftime/bloodmagic/util/helper/BlockProtectionHelper;tryBreakBlockNoDrops(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Ljava/util/UUID;)Z"))
+    private boolean excavation$crush(Level level, BlockPos pos, UUID owner, Operation<Boolean> original,
+                                     @Share("excavation$payout") LocalRef<DeferredBreakPayout<ItemStack>> pending) {
+        var payout = pending.get();
+        pending.set(null);
+        if (!Excavation.ready(level,pos)) return false;
+        var before = level.getBlockState(pos).getBlock();
+        boolean removed = Excavation.attempt(level,pos,() -> original.call(level,pos,owner),false);
+        boolean committed = removed && level.hasChunkAt(pos) && !level.getBlockState(pos).is(before);
+        if (payout != null) payout.finish(committed);
+        return committed;
     }
 }
 
